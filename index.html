@@ -597,6 +597,7 @@ h1 .pink{color:var(--pink)}
 .status-pill.confirmed{background:rgba(31,200,120,.14);color:#4BE08F;border:1px solid rgba(31,200,120,.35)}
 .status-pill.cancelled{background:rgba(255,60,60,.12);color:#FF6B6B;border:1px solid rgba(255,60,60,.32)}
 .status-pill.delivered{background:var(--pink-soft);color:var(--pink-2);border:1px solid rgba(255,31,142,.35)}
+.status-pill.dispatched{background:rgba(255,190,60,.14);color:#FFC94A;border:1px solid rgba(255,190,60,.35)}
 .order-lines{display:flex;flex-direction:column;gap:6px;margin:12px 0;padding:12px 14px;border-radius:14px;background:var(--card);border:1px solid var(--line)}
 .order-line{display:flex;justify-content:space-between;gap:10px;font-size:13.5px}
 .order-line.total{font-weight:700;margin-top:4px;padding-top:8px;border-top:1px solid var(--line)}
@@ -2467,10 +2468,14 @@ function loadFirebase() {
     });
     add('https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js')
       .then(() => add('https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js'))
-      .then(() => {
+      .then(async () => {
         if (!firebase.apps.length) {
           firebase.initializeApp({ apiKey: LIVE.apiKey, authDomain: LIVE.authDomain, projectId: LIVE.projectId });
         }
+        /* A sign-in that came back through Google's redirect flow has to be
+           collected here. Without it the customer is signed in at Google but this
+           page never learns it, and My order keeps asking for an order code. */
+        try { await firebase.auth().getRedirectResult(); } catch (e) { /* no redirect to collect */ }
         firebase.auth().onAuthStateChanged((u) => {
           USER = u ? { uid: u.uid, name: u.displayName || '', email: u.email || '' } : null;
           renderAccount();
@@ -2514,6 +2519,7 @@ function resumePendingAction() {
     return;
   }
   if (action.kind === 'checkout') { openCheckout(); return; }
+  if (action.kind === 'orders') { openMyOrders(); return; }
 }
 
 async function signInGoogle() {
@@ -2635,6 +2641,23 @@ async function fetchMyOrders() {
   } catch (e) { return null; }
 }
 
+/* The money on an order, always as the shop's own numbers: the item total, the
+   delivery charge when the shop set one at confirmation, and the total that
+   includes it. An order with no delivery charge shows one Total line, exactly
+   as it always did. */
+function orderMoneyLines(o) {
+  const total = Number(o.total) || 0;
+  const delivery = Math.max(0, Number(o.deliveryCharge) || 0);
+  const hasItem = o.itemTotal !== undefined && o.itemTotal !== null && o.itemTotal !== '';
+  const itemTotal = hasItem ? (Number(o.itemTotal) || 0) : Math.max(0, total - delivery);
+  if (delivery > 0) {
+    return '<div class="order-line"><span>Item total</span><span>' + money(itemTotal) + '</span></div>' +
+      '<div class="order-line"><span>Delivery charge</span><span>' + money(delivery) + '</span></div>' +
+      '<div class="order-line total"><span>Total</span><span>' + money(itemTotal + delivery) + '</span></div>';
+  }
+  return '<div class="order-line total"><span>Total</span><span>' + money(total) + '</span></div>';
+}
+
 function orderCardHtml(o) {
   const status = ORDER_STATUS[String(o.status || '').toLowerCase()] || 'Pending';
   const when = o.createdAt ? new Date(o.createdAt) : null;
@@ -2645,7 +2668,7 @@ function orderCardHtml(o) {
     '<div class="order-card-head"><span class="status-pill ' + status.toLowerCase() + '">' + status + '</span>' +
     '<span class="order-card-when">' + (whenOk ? when.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '') + '</span></div>' +
     (lines.length ? '<p class="order-items">' + esc(lines.join('\n')) + '</p>' : '') +
-    '<div class="order-line total"><span>Total</span><span>' + money(Number(o.total) || 0) + '</span></div>' +
+    orderMoneyLines(o) +
     (addr ? '<p class="order-addr">Deliver to: ' + esc(addr) + '</p>' : '') +
     '<p class="code-hint">Order ' + esc(codeShown(String(o.code || ''))) + '</p>' +
     '</div>';
@@ -2661,6 +2684,7 @@ async function openMyOrders() {
     '<h3>My orders</h3>' +
     '<p class="lead">' + (USER && USER.email ? esc(USER.email) : '') + '</p>' +
     '<div id="myOrders"><p class="muted">Loading your orders...</p></div>' +
+    '<div class="row"><button class="btn-ghost" type="button" id="trackOrderBtn" style="width:100%">Track an order with a code</button></div>' +
     '<div class="row"><button class="btn-ghost" type="button" id="signOutBtn" style="width:100%">Sign out</button></div>' +
     '<div class="row"><button class="btn-primary" type="button" data-close style="width:100%">Done</button></div>' +
     '</div>';
@@ -2683,7 +2707,7 @@ async function openMyOrders() {
 /* ---------- check an order by the code the customer kept ----------
    One document read by that code. The orders collection is never listed from
    the site, so nobody can page through other people's orders. */
-const ORDER_STATUS = { new: 'Pending', pending: 'Pending', confirmed: 'Confirmed', cancelled: 'Cancelled', delivered: 'Delivered' };
+const ORDER_STATUS = { new: 'Pending', pending: 'Pending', confirmed: 'Confirmed', dispatched: 'Dispatched', delivered: 'Delivered', billed: 'Delivered', cancelled: 'Cancelled' };
 /* the order the customer just found, kept only in memory so the edit screen can
    save the change without ever reading the private order document */
 let LAST_ORDER = null;
@@ -2692,8 +2716,8 @@ let LAST_ORDER = null;
    customer ever taps a button that can only fail. */
 const EDIT_READY = false;
 
-function openCheck() {
-  if (SIGNIN_READY && USER) { openMyOrders(); return; }
+function openCheck(trackOnly) {
+  if (SIGNIN_READY && USER && !trackOnly) { openMyOrders(); return; }
   let last = '';
   try { last = localStorage.getItem('annoor.lastcode.v1.' + SLUG) || ''; } catch (e) {}
   const sheet = $('#checkoutSheet');
@@ -2703,7 +2727,7 @@ function openCheck() {
     <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Check your order">
       <button class="sheet-close" type="button" data-close aria-label="Close">\u00d7</button>
       <div class="grab"></div>
-      <h3>Check your order</h3>
+      <h3>Track your order</h3>
       <p class="lead">Type the order code the shop gave you when you placed the order.</p>
       <div class="field" id="fCode">
         <label for="orderCode">Order code</label>
@@ -2714,6 +2738,7 @@ function openCheck() {
         <input id="orderPhone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="10 digit mobile number" maxlength="16">
       </div>
       <div class="row"><button class="btn-primary" type="button" id="checkGo" style="width:100%">Check order</button></div>
+      ${USER ? '' : '<div class="row"><button class="btn-ghost" type="button" id="codeSignIn" style="width:100%">Signed in with Google? See all your orders</button></div>'}
       <div class="order-result" id="orderResult"></div>
     </div>`;
   sheet.hidden = false;
@@ -2779,15 +2804,13 @@ function orderResultHtml(doc, code) {
   if (status === 'Cancelled') when = 'The shop cancelled this order. Call the shop if you need to know more.';
   else if (dayOk) when = 'Delivery date: ' + day.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) + '.';
   const addr = String(doc.address || '').trim();
-  const ends = [String(doc.phoneLast4 || ''), String(doc.altPhoneLast4 || '')].filter(Boolean);
+
   return '<div class="status-row"><span class="status-pill ' + status.toLowerCase() + '">' + status + '</span></div>' +
     '<p class="code-hint">Order ' + codeShown(code) + (placedOk ? ' placed ' + placed.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '') + '</p>' +
     (doc.itemNames ? '<p class="order-items">' + esc(String(doc.itemNames)) + '</p>' : '') +
-    '<div class="order-lines"><div class="order-line"><span>' + (count > 0 ? count + ' item' + (count > 1 ? 's' : '') : 'Your order') + '</span><span>' + money(Number(doc.total) || 0) + '</span></div>' +
-    '<div class="order-line total"><span>Total</span><span>' + money(Number(doc.total) || 0) + '</span></div></div>' +
+    '<div class="order-lines">' + orderMoneyLines(doc) + '</div>' +
     '<p class="delivery-note">' + when + '</p>' +
     (addr ? '<p class="order-addr">Deliver to: ' + esc(addr) + '</p>' : '<p class="order-addr">No delivery address yet. Use Edit details if you want it delivered.</p>') +
-    (ends.length ? '<p class="code-hint">Phone ends ' + ends.map((x) => esc(x)).join(' and ') + '</p>' : '') +
     (EDIT_READY && status === 'Pending' ? '<div class="row"><button class="btn-ghost" type="button" id="orderEdit" style="width:100%">Edit details</button></div>' : '');
 }
 
@@ -3540,6 +3563,8 @@ document.addEventListener('click', (e) => {
   const zoomImg = t.closest('.game-img img');
   if (zoomImg) { openImageZoom(zoomImg.src); return; }
   if (t.closest('#checkOrderBtn')) { openCheck(); return; }
+  if (t.closest('#trackOrderBtn')) { openCheck(true); return; }
+  if (t.closest('#codeSignIn')) { PENDING_ACTION = { kind: 'orders' }; signInGoogle(); return; }
   if (t.closest('#acctBtn')) {
     if (USER) { openMyOrders(); } else { signInGoogle(); }
     return;
@@ -3652,6 +3677,9 @@ const settingsReady = Promise.race([
   loadSiteSettings(),
   new Promise((r) => setTimeout(() => r(null), 2500))
 ]);
+/* Pick up an account that is already signed in, on every visit, before the
+   customer taps anything. */
+if (SIGNIN_READY) { loadFirebase().catch(() => {}); }
 loadLiveCatalogue().then((status) => {
   const live = status === 'live' || status === 'empty';
   setStockPill(live);
