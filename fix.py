@@ -31,8 +31,8 @@ def publish(src):
     print('NEW-RULESET',name.split('/')[-1])
     rel=P+'/releases/cloud.firestore'
     try:
-        call('https://firebaserules.googleapis.com/v1/'+rel+'?updateMask=rulesetName','PATCH',
-            {'name':rel,'rulesetName':name})
+        call('https://firebaserules.googleapis.com/v1/'+rel,'PATCH',
+            {'release':{'name':rel,'rulesetName':name},'updateMask':'rulesetName'})
     except urllib.error.HTTPError as e:
         print('PATCH-ERROR',e.code,e.read().decode()[:400]); raise
     return name
