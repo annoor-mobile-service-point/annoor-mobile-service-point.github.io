@@ -45,21 +45,26 @@ open('/tmp/rules-before.rules','w').write(src)
 print('BEFORE-RULESET',t['rulesetName'].split('/')[-1])
 print('BEFORE-LINES',len(src.splitlines()),'SHA',hashlib.sha256(src.encode()).hexdigest()[:16])
 print('BEFORE-TAIL',repr(src[-40:]))
-if MARK in src:
-    print('ALREADY-PRESENT'); sys.exit(0)
-i=src.rstrip().rfind('\n}')
-if i<0: print('NO-CLOSING-BRACE'); sys.exit(1)
-after=src[:i+1]+BLOCK+src[i+1:]
-assert after.replace(BLOCK,'',1)==src, 'DIFF-NOT-EXACTLY-THE-BLOCK'
-assert len(after)-len(src)==len(BLOCK), 'LENGTH-MISMATCH'
-print('AFTER-LINES',len(after.splitlines()))
-iss=compilecheck(after)
+base = src
+if BLOCK in base:
+    base = base.replace(BLOCK, '', 1)
+    print('REMOVED-OLD-INSERTION')
+anchor = '\n  }'
+j = base.rstrip().rfind(anchor)
+dbopen = base.find('match /databases/{database}/documents')
+if j < 0 or dbopen < 0 or j < dbopen:
+    print('NO-INSERT-POINT', j, dbopen); sys.exit(1)
+after = base[:j+1] + BLOCK + base[j+1:]
+assert after.replace(BLOCK,'',1) == base, 'DIFF-NOT-EXACTLY-THE-BLOCK'
+print('INSERTED-AT', j, 'INSIDE-DOCUMENTS-MATCH', j > dbopen)
+print('AFTER-LINES', len(after.splitlines()))
+iss = compilecheck(after)
 if iss:
-    print('COMPILE-ISSUES',json.dumps(iss)[:800]); sys.exit(1)
+    print('COMPILE-ISSUES', json.dumps(iss)[:800]); sys.exit(1)
 print('COMPILE-CLEAN')
-n=publish(after)
-print('PUBLISHED-RULESET',n.split('/')[-1])
-t2,src2=active()
-print('VERIFY-ACTIVE',t2['rulesetName'].split('/')[-1])
-print('VERIFY-HAS-MARK',MARK in src2)
-print('VERIFY-ONLY-INSERT',src2.replace(BLOCK,'',1)==src)
+n = publish(after)
+print('PUBLISHED-RULESET', n.split('/')[-1])
+t2, src2 = active()
+print('VERIFY-ACTIVE', t2['rulesetName'].split('/')[-1])
+print('VERIFY-HAS-MARK', MARK in src2)
+print('VERIFY-ONLY-INSERT', src2.replace(BLOCK,'',1) == base)
