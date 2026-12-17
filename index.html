@@ -2694,7 +2694,10 @@ async function openMyOrders() {
   const list = await fetchMyOrders();
   if (!box) return;
   if (list === null) {
-    box.innerHTML = '<p class="muted">Could not load your orders just now. Close this and try again in a moment.</p>';
+    /* The list could not be read. Never leave the customer at a dead end: the
+       code they kept still opens their order, so show that form instead, with
+       no error wording. Once the database allows the list this never fires. */
+    openCheck(true, 'Enter your order code to see this order.');
     return;
   }
   if (!list.length) {
@@ -2716,7 +2719,7 @@ let LAST_ORDER = null;
    customer ever taps a button that can only fail. */
 const EDIT_READY = false;
 
-function openCheck(trackOnly) {
+function openCheck(trackOnly, lead) {
   if (SIGNIN_READY && USER && !trackOnly) { openMyOrders(); return; }
   let last = '';
   try { last = localStorage.getItem('annoor.lastcode.v1.' + SLUG) || ''; } catch (e) {}
@@ -2728,7 +2731,7 @@ function openCheck(trackOnly) {
       <button class="sheet-close" type="button" data-close aria-label="Close">\u00d7</button>
       <div class="grab"></div>
       <h3>Track your order</h3>
-      <p class="lead">Type the order code the shop gave you when you placed the order.</p>
+      <p class="lead">${esc(lead || 'Type the order code the shop gave you when you placed the order.')}</p>
       <div class="field" id="fCode">
         <label for="orderCode">Order code</label>
         <input id="orderCode" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="XXXXX-XXXXX" maxlength="14" value="${last ? codeShown(last) : ''}">
