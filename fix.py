@@ -28,8 +28,13 @@ def publish(src):
     rs=call('https://firebaserules.googleapis.com/v1/'+P+'/rulesets','POST',
         {'source':{'files':[{'name':'firestore.rules','content':src}]}})
     name=rs['name']
-    call('https://firebaserules.googleapis.com/v1/'+P+'/releases/cloud.firestore?updateMask=rulesetName','PATCH',
-        {'rulesetName':name})
+    print('NEW-RULESET',name.split('/')[-1])
+    rel=P+'/releases/cloud.firestore'
+    try:
+        call('https://firebaserules.googleapis.com/v1/'+rel+'?updateMask=rulesetName','PATCH',
+            {'name':rel,'rulesetName':name})
+    except urllib.error.HTTPError as e:
+        print('PATCH-ERROR',e.code,e.read().decode()[:400]); raise
     return name
 if len(sys.argv)>1 and sys.argv[1]=='restore':
     src=open('/tmp/rules-before.rules').read()
