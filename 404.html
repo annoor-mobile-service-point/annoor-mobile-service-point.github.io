@@ -597,6 +597,7 @@ h1 .pink{color:var(--pink)}
 .status-pill.confirmed{background:rgba(31,200,120,.14);color:#4BE08F;border:1px solid rgba(31,200,120,.35)}
 .status-pill.cancelled{background:rgba(255,60,60,.12);color:#FF6B6B;border:1px solid rgba(255,60,60,.32)}
 .status-pill.delivered{background:var(--pink-soft);color:var(--pink-2);border:1px solid rgba(255,31,142,.35)}
+.status-pill.dispatched{background:rgba(255,190,60,.14);color:#FFC94A;border:1px solid rgba(255,190,60,.35)}
 .order-lines{display:flex;flex-direction:column;gap:6px;margin:12px 0;padding:12px 14px;border-radius:14px;background:var(--card);border:1px solid var(--line)}
 .order-line{display:flex;justify-content:space-between;gap:10px;font-size:13.5px}
 .order-line.total{font-weight:700;margin-top:4px;padding-top:8px;border-top:1px solid var(--line)}
@@ -1123,6 +1124,7 @@ function toItem(d) {
     photo: photo,
     photos: photos,
     photoCount: Math.max(photos.length, Number(d.photoCount) || 0, photo ? 1 : 0),
+    cod: d.codEligible === true,
     options: options,
     details: details,
     delivery: delivery,
@@ -1336,6 +1338,45 @@ async function loadLiveCatalogue() {
   } catch (e) { return 'fail'; /* keep sample stock so the page never looks broken */ }
 }
 
+/* Recheck only published stock when a customer leaves the catalogue open.
+   A failed read never looks like a real stock change. */
+let stockCheckedAt = Date.now();
+let stockChecking = false;
+async function refreshPublishedStock() {
+  if (document.hidden || !liveReady() || stockChecking || Date.now() - stockCheckedAt < 59000) return;
+  stockCheckedAt = Date.now();
+  stockChecking = true;
+  try {
+    const r = await fetch(fsUrl(LIVE.shopPath + encodeURIComponent(LIVE.shop), 'mask.fieldPaths=items&prettyPrint=false'), {cache: 'no-store'});
+    if (!r.ok) return;
+    const rows = fsDoc(await r.json()).items;
+    if (!Array.isArray(rows)) return;
+    const byId = new Map(rows.map((e) => [entryId(e), e]));
+    let changed = false;
+    for (const product of ITEMS) {
+      const row = byId.get(product.id);
+      if (!row || (row.pieces == null && row.stock == null)) continue;
+      const pieces = Number(row.pieces ?? row.stock);
+      if (Number.isFinite(pieces) && pieces !== product.pieces) { product.pieces = pieces; changed = true; }
+    }
+    if (changed) {
+      const cached = readCardCache();
+      if (Array.isArray(cached?.items)) {
+        for (const row of cached.items) {
+          const fresh = byId.get(entryId(row));
+          if (fresh && (fresh.pieces != null || fresh.stock != null)) row.pieces = Number(fresh.pieces ?? fresh.stock);
+        }
+        saveCardCache(cached);
+      }
+      render();
+      if (sheetItem && !$('#itemSheet').hidden && sheetItem.pieces <= 0) {
+        closeSheets();
+        toast('This item just went out of stock.');
+      }
+    }
+  } catch (e) {} finally { stockChecking = false; }
+}
+
 /* Until the shop's own catalogue answers, say plainly that what is on screen is
    preview stock, so the page never claims live data it does not have. */
 function setStockPill(live) {
@@ -1372,6 +1413,7 @@ async function sendLiveOrder(order, code) {
       total: order.total,
       payment: order.payment,
       customerUid: order.customerUid || '',
+      customerEmail: order.customerEmail || '',
       status: 'new',
       source: 'website',
       orderCode: code,
@@ -1493,12 +1535,21 @@ function applyTheme(c) {
   document.querySelector('meta[name="theme-color"]').setAttribute('content', c.accent === '#FF1F8E' ? '#000000' : c.accent);
 }
 
-const itemCfg = (id) => Object.assign({ visible: true, cod: !!cfg.codDefault }, (cfg.items || {})[id] || {});
+const itemCfg = (id) => Object.assign({ visible: true, cod: false }, (cfg.items || {})[id] || {});
+/* Cash on delivery is offered only for a product the shop switched it on for.
+   Nothing is cash-eligible by default, and the master switch still wins. */
+const itemCashOk = (id) => {
+  if (cfg.codEnabled === false) return false;
+  const o = (cfg.items || {})[id];
+  if (o && typeof o.cod === 'boolean') return o.cod === true;
+  const p = item(id);
+  return !!(p && p.cod === true);
+};
 /* The page may show only what the field contract allows, and an item with no
    selling price never appears at all. */
 let ITEMS = SAMPLE_ITEMS.slice();
 const visibleItems = () => ITEMS.filter((p) => !HIDDEN_CATS[String(p.category || '').trim().toLowerCase()]
-  && itemCfg(p.id).visible !== false && Number(p.price) > 0);
+  && itemCfg(p.id).visible !== false && Number(p.price) > 0 && p.pieces > 0);
 const item = (id) => ITEMS.find((p) => p.id === id);
 const photoSrc = (p) => (/^(https?:|data:)/i.test(p.photo || '') ? p.photo : (PHOTOS[p.photo] || ''));
 /* A card always shows an image slot. With no photo, it shows a plainly neutral
@@ -1672,7 +1723,7 @@ const deliveryCharge = () => (cartCount() > 0 ? orderDelivery() : 0);
 const cartTotal = () => cartSubtotal() + deliveryCharge();
 const likes = () => read(LIKES_KEY, {});
 const myLikes = () => read('annoor.mylikes.v1.' + SLUG, {});
-const codAllowed = () => state.cart.length > 0 && state.cart.every((l) => itemCfg(l.id).cod);
+const codAllowed = () => state.cart.length > 0 && state.cart.every((l) => itemCashOk(l.id));
 
 /* ---------- shop chrome ---------- */
 
@@ -1969,7 +2020,7 @@ let sheetItem = null;
 let sheetOpt = null;
 
 function openItem(id) {
-  const p = item(id);
+  const p = visibleItems().find((row) => row.id === id);
   if (!p) return;
   sheetItem = p;
   sheetQty = 1;
@@ -2101,7 +2152,7 @@ function wireDetails() {
 
 function addToCart(id, qty, opt, optPrice) {
   const p = item(id);
-  if (!p || p.pieces <= 0) return;
+  if (!p || p.pieces <= 0) { toast('This item is out of stock.'); return; }
   const label = String(opt || '').trim();
   const price = Number(optPrice) > 0 ? Number(optPrice) : Number(p.price) || 0;
   const key = id + '::' + label.toLowerCase();
@@ -2174,7 +2225,7 @@ function renderCart() {
     ${delivery > 0 ? `<div class="totals small"><span>Delivery (${cartCount()} item${cartCount() > 1 ? 's' : ''})</span><b>${money(delivery)}</b></div>` : ''}
     <div class="totals"><span>Total</span><span>${money(cartTotal())}</span></div>
     ${delivery > 0 ? '<p class="lead" style="margin-top:2px">Delivery is charged once for this order and is already in the total. Nothing extra to pay at checkout.</p>' : ''}
-    <p class="lead" style="margin-top:6px">${codAllowed() ? 'Cash on delivery available for these items.' : 'Pick up and pay at the shop.'}</p>
+    <p class="lead" style="margin-top:6px">${codAllowed() ? 'Cash on delivery available for these items.' : 'Pay by UPI when you place the order.'}</p>
     <div class="row">
       <button class="btn-primary" id="toCheckout" type="button">Place order</button>
     </div>
@@ -2203,7 +2254,7 @@ function openCart() {
 function openCheckout() {
   if (state.cart.length === 0) return;
   const sheet = $('#checkoutSheet');
-  state.payment = (cfg.defaultPayment === 'UPI' || cfg.defaultPayment === 'Cash') ? cfg.defaultPayment : 'Cash';
+  state.payment = (codAllowed() && cfg.defaultPayment === 'Cash') ? 'Cash' : 'UPI';
   sheet.innerHTML = `
     <div class="sheet-backdrop" data-close></div>
     <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Place your order">
@@ -2239,10 +2290,10 @@ function openCheckout() {
       <div class="field">
         <label>Payment</label>
         <div class="pay" id="payChoice">
-          <button type="button" data-pay="Cash" aria-pressed="${state.payment === 'Cash'}">Cash at shop</button>
+          ${codAllowed() ? `<button type="button" data-pay="Cash" aria-pressed="${state.payment === 'Cash'}">Cash at shop</button>` : ''}
           <button type="button" data-pay="UPI" aria-pressed="${state.payment === 'UPI'}">UPI</button>
         </div>
-        <div class="hint" id="payHint">${codAllowed() ? 'Cash on delivery is available for these items.' : 'Cash means pay at the counter when you collect.'}</div>
+        <div class="hint" id="payHint">${codAllowed() ? 'Cash on delivery is available for these items.' : 'Pay by UPI. The shop confirms your order.'}</div>
       </div>
 
       <div id="upiBox" ${state.payment === 'UPI' ? '' : 'hidden'}>${upiBoxHtml()}</div>
@@ -2298,7 +2349,7 @@ function setPayment(method) {
   if (hint) {
     hint.textContent = method === 'UPI'
       ? (cfg.upiQr ? 'Scan the shop QR, pay, then place the order.' : 'The shop has not added its UPI QR yet. Place the order and pay at the counter.')
-      : (codAllowed() ? 'Cash on delivery is available for these items.' : 'Cash means pay at the counter when you collect.');
+      : (codAllowed() ? 'Cash on delivery is available for these items.' : 'Pay by UPI. The shop confirms your order.');
   }
 }
 
@@ -2332,28 +2383,21 @@ async function cashStillAllowed() {
     index.forEach((it) => { if (it && it.id) byId[String(it.id)] = it; });
     return state.cart.every((l) => {
       const it = byId[l.id];
-      return !it || it.codEligible !== false;
+      return !!it && it.codEligible === true;
     });
   } catch (e) { return true; }
 }
 
 async function placeOrder() {
   if (SIGNIN_READY && !USER) {
-    WANT_CHECKOUT = true;
-    const sh = $('#checkoutSheet');
-    if (sh) {
-      sh.innerHTML =
-        '<div class="sheet-backdrop" data-close></div>' +
-        '<div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Sign in to order">' +
-        '<div class="grab"></div>' +
-        '<h3>Sign in to place your order</h3>' +
-        '<p class="lead">One tap with Google. Then your orders are always here, on this list, without any code to remember.</p>' +
-        '<div class="row"><button class="btn-primary" type="button" id="signInOrder" style="width:100%">Continue with Google</button></div>' +
-        '<div class="row"><button class="btn-ghost" type="button" data-close style="width:100%">Back to cart</button></div>' +
-        '</div>';
-      sh.hidden = false;
-      document.body.style.overflow = 'hidden';
-    }
+    PENDING_ACTION = { kind: 'checkout' };
+    openSignInSheet();
+    return;
+  }
+  const requested = new Map();
+  for (const line of state.cart) requested.set(line.id, (requested.get(line.id) || 0) + Number(line.qty));
+  if (!requested.size || [...requested].some(([id, qty]) => !item(id) || item(id).pieces < qty)) {
+    toast('Stock has changed. Check your cart before ordering.');
     return;
   }
   const name = (($('#cName') || {}).value || '').trim();
@@ -2400,6 +2444,7 @@ async function placeOrder() {
     note: note,
     payment: state.payment,
     customerUid: USER ? USER.uid : '',
+    customerEmail: USER ? (USER.email || '') : '',
     status: 'new',
     items: state.cart.map((l) => {
       const p = item(l.id);
@@ -2419,6 +2464,7 @@ async function placeOrder() {
     live = await sendLiveOrder(order, code);
   }
   const liveOk = !!(live && live.ok);
+  if (liveOk) { saveCustomerRecord(order).catch(() => {}); }
   if (liveOk) { try { localStorage.setItem('annoor.lastcode.v1.' + SLUG, code); } catch (e) {} }
   state.cart = [];
   saveCart();
@@ -2459,11 +2505,11 @@ async function placeOrder() {
    first time it is needed, so the shop page itself stays light. Nothing here
    reads another customer's data: every read and write is scoped to the signed-in
    uid by the database rules. */
-const SIGNIN_READY = false;   /* flipped on when the Firebase console allows this domain */
+const SIGNIN_READY = true;    /* sign-in is required at add to cart and at place order */
 let USER = null;              /* {uid, name, email} of the signed-in customer, or null */
 let ADDRESSES = [];           /* the signed-in customer's saved addresses */
 let fbPromise = null;
-let WANT_CHECKOUT = false;    /* the customer tapped Place order and needs to sign in first */
+let PENDING_ACTION = null;    /* what the customer pressed that needs a sign-in first */
 
 function loadFirebase() {
   if (fbPromise) return fbPromise;
@@ -2477,21 +2523,58 @@ function loadFirebase() {
     });
     add('https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js')
       .then(() => add('https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js'))
-      .then(() => {
+      .then(async () => {
         if (!firebase.apps.length) {
           firebase.initializeApp({ apiKey: LIVE.apiKey, authDomain: LIVE.authDomain, projectId: LIVE.projectId });
         }
+        /* A sign-in that came back through Google's redirect flow has to be
+           collected here. Without it the customer is signed in at Google but this
+           page never learns it, and My order keeps asking for an order code. */
+        try { await firebase.auth().getRedirectResult(); } catch (e) { /* no redirect to collect */ }
         firebase.auth().onAuthStateChanged((u) => {
           USER = u ? { uid: u.uid, name: u.displayName || '', email: u.email || '' } : null;
           renderAccount();
           if (USER) loadAddresses(); else ADDRESSES = [];
-          if (USER && WANT_CHECKOUT) { WANT_CHECKOUT = false; openCheckout(); }
+          if (USER && PENDING_ACTION) resumePendingAction();
         });
         resolve(firebase);
       })
       .catch(reject);
   });
   return fbPromise;
+}
+
+/* One sheet for both moments that need an account. The cart is never touched:
+   it stays exactly as it was until the customer comes back from Google. */
+function openSignInSheet() {
+  const sheet = $('#checkoutSheet');
+  if (!sheet) return;
+  sheet.innerHTML =
+    '<div class="sheet-backdrop" data-close></div>' +
+    '<div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Sign in">' +
+    '<div class="grab"></div>' +
+    '<h3>Sign in to order</h3>' +
+    '<p class="lead">Sign in to place this order.</p>' +
+    '<p class="code-hint">One tap with Google. Your cart stays as it is.</p>' +
+    '<div class="row"><button class="btn-primary" type="button" id="signInGo" style="width:100%">Continue with Google</button></div>' +
+    '<div class="row"><button class="btn-ghost" type="button" id="signInCancel" style="width:100%">Not now</button></div>' +
+    '</div>';
+  sheet.hidden = false;
+  document.body.style.overflow = 'hidden';
+}
+
+/* After a successful sign-in, do exactly what the customer pressed. */
+function resumePendingAction() {
+  const action = PENDING_ACTION;
+  PENDING_ACTION = null;
+  if (!action) return;
+  if (action.kind === 'add') {
+    addToCart(action.id, action.qty, action.opt, action.price);
+    closeSheets();
+    return;
+  }
+  if (action.kind === 'checkout') { openCheckout(); return; }
+  if (action.kind === 'orders') { openMyOrders(); return; }
 }
 
 async function signInGoogle() {
@@ -2570,6 +2653,20 @@ async function loadAddresses() {
   } catch (e) { ADDRESSES = []; return []; }
 }
 
+/* One record per customer, keyed by their uid, so the shop has a stable id for
+   who owes what instead of a typed name. Created on the first order and kept up
+   to date after it. */
+async function saveCustomerRecord(order) {
+  if (!USER || !USER.uid) return false;
+  const stamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+  return patchFields('customers/' + encodeURIComponent(USER.uid), {
+    name: String(order.name || ''),
+    phone: String(order.phone || ''),
+    email: String(USER.email || ''),
+    updatedAt: { timestampValue: stamp }
+  }, ['name', 'phone', 'email', 'updatedAt']);
+}
+
 /* Every order this customer placed, newest first. The query is scoped to their
    own uid, and the database rules refuse anything that is not theirs. */
 async function fetchMyOrders() {
@@ -2599,6 +2696,23 @@ async function fetchMyOrders() {
   } catch (e) { return null; }
 }
 
+/* The money on an order, always as the shop's own numbers: the item total, the
+   delivery charge when the shop set one at confirmation, and the total that
+   includes it. An order with no delivery charge shows one Total line, exactly
+   as it always did. */
+function orderMoneyLines(o) {
+  const total = Number(o.total) || 0;
+  const delivery = Math.max(0, Number(o.deliveryCharge) || 0);
+  const hasItem = o.itemTotal !== undefined && o.itemTotal !== null && o.itemTotal !== '';
+  const itemTotal = hasItem ? (Number(o.itemTotal) || 0) : Math.max(0, total - delivery);
+  if (delivery > 0) {
+    return '<div class="order-line"><span>Item total</span><span>' + money(itemTotal) + '</span></div>' +
+      '<div class="order-line"><span>Delivery charge</span><span>' + money(delivery) + '</span></div>' +
+      '<div class="order-line total"><span>Total</span><span>' + money(itemTotal + delivery) + '</span></div>';
+  }
+  return '<div class="order-line total"><span>Total</span><span>' + money(total) + '</span></div>';
+}
+
 function orderCardHtml(o) {
   const status = ORDER_STATUS[String(o.status || '').toLowerCase()] || 'Pending';
   const when = o.createdAt ? new Date(o.createdAt) : null;
@@ -2609,7 +2723,7 @@ function orderCardHtml(o) {
     '<div class="order-card-head"><span class="status-pill ' + status.toLowerCase() + '">' + status + '</span>' +
     '<span class="order-card-when">' + (whenOk ? when.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '') + '</span></div>' +
     (lines.length ? '<p class="order-items">' + esc(lines.join('\n')) + '</p>' : '') +
-    '<div class="order-line total"><span>Total</span><span>' + money(Number(o.total) || 0) + '</span></div>' +
+    orderMoneyLines(o) +
     (addr ? '<p class="order-addr">Deliver to: ' + esc(addr) + '</p>' : '') +
     '<p class="code-hint">Order ' + esc(codeShown(String(o.code || ''))) + '</p>' +
     '</div>';
@@ -2625,6 +2739,7 @@ async function openMyOrders() {
     '<h3>My orders</h3>' +
     '<p class="lead">' + (USER && USER.email ? esc(USER.email) : '') + '</p>' +
     '<div id="myOrders"><p class="muted">Loading your orders...</p></div>' +
+    '<div class="row"><button class="btn-ghost" type="button" id="trackOrderBtn" style="width:100%">Track an order with a code</button></div>' +
     '<div class="row"><button class="btn-ghost" type="button" id="signOutBtn" style="width:100%">Sign out</button></div>' +
     '<div class="row"><button class="btn-primary" type="button" data-close style="width:100%">Done</button></div>' +
     '</div>';
@@ -2634,7 +2749,10 @@ async function openMyOrders() {
   const list = await fetchMyOrders();
   if (!box) return;
   if (list === null) {
-    box.innerHTML = '<p class="muted">Could not load your orders just now. Close this and try again in a moment.</p>';
+    /* The list could not be read. Never leave the customer at a dead end: the
+       code they kept still opens their order, so show that form instead, with
+       no error wording. Once the database allows the list this never fires. */
+    openCheck(true, 'Enter your order code to see this order.');
     return;
   }
   if (!list.length) {
@@ -2647,7 +2765,7 @@ async function openMyOrders() {
 /* ---------- check an order by the code the customer kept ----------
    One document read by that code. The orders collection is never listed from
    the site, so nobody can page through other people's orders. */
-const ORDER_STATUS = { new: 'Pending', pending: 'Pending', confirmed: 'Confirmed', cancelled: 'Cancelled', delivered: 'Delivered' };
+const ORDER_STATUS = { new: 'Pending', pending: 'Pending', confirmed: 'Confirmed', dispatched: 'Dispatched', delivered: 'Delivered', billed: 'Delivered', cancelled: 'Cancelled' };
 /* the order the customer just found, kept only in memory so the edit screen can
    save the change without ever reading the private order document */
 let LAST_ORDER = null;
@@ -2656,8 +2774,8 @@ let LAST_ORDER = null;
    customer ever taps a button that can only fail. */
 const EDIT_READY = false;
 
-function openCheck() {
-  if (SIGNIN_READY && USER) { openMyOrders(); return; }
+function openCheck(trackOnly, lead) {
+  if (SIGNIN_READY && USER && !trackOnly) { openMyOrders(); return; }
   let last = '';
   try { last = localStorage.getItem('annoor.lastcode.v1.' + SLUG) || ''; } catch (e) {}
   const sheet = $('#checkoutSheet');
@@ -2667,8 +2785,8 @@ function openCheck() {
     <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Check your order">
       <button class="sheet-close" type="button" data-close aria-label="Close">\u00d7</button>
       <div class="grab"></div>
-      <h3>Check your order</h3>
-      <p class="lead">Type the order code the shop gave you when you placed the order.</p>
+      <h3>Track your order</h3>
+      <p class="lead">${esc(lead || 'Type the order code the shop gave you when you placed the order.')}</p>
       <div class="field" id="fCode">
         <label for="orderCode">Order code</label>
         <input id="orderCode" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="XXXXX-XXXXX" maxlength="14" value="${last ? codeShown(last) : ''}">
@@ -2678,6 +2796,7 @@ function openCheck() {
         <input id="orderPhone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="10 digit mobile number" maxlength="16">
       </div>
       <div class="row"><button class="btn-primary" type="button" id="checkGo" style="width:100%">Check order</button></div>
+      ${USER ? '' : '<div class="row"><button class="btn-ghost" type="button" id="codeSignIn" style="width:100%">Signed in with Google? See all your orders</button></div>'}
       <div class="order-result" id="orderResult"></div>
     </div>`;
   sheet.hidden = false;
@@ -2743,15 +2862,13 @@ function orderResultHtml(doc, code) {
   if (status === 'Cancelled') when = 'The shop cancelled this order. Call the shop if you need to know more.';
   else if (dayOk) when = 'Delivery date: ' + day.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) + '.';
   const addr = String(doc.address || '').trim();
-  const ends = [String(doc.phoneLast4 || ''), String(doc.altPhoneLast4 || '')].filter(Boolean);
+
   return '<div class="status-row"><span class="status-pill ' + status.toLowerCase() + '">' + status + '</span></div>' +
     '<p class="code-hint">Order ' + codeShown(code) + (placedOk ? ' placed ' + placed.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '') + '</p>' +
     (doc.itemNames ? '<p class="order-items">' + esc(String(doc.itemNames)) + '</p>' : '') +
-    '<div class="order-lines"><div class="order-line"><span>' + (count > 0 ? count + ' item' + (count > 1 ? 's' : '') : 'Your order') + '</span><span>' + money(Number(doc.total) || 0) + '</span></div>' +
-    '<div class="order-line total"><span>Total</span><span>' + money(Number(doc.total) || 0) + '</span></div></div>' +
+    '<div class="order-lines">' + orderMoneyLines(doc) + '</div>' +
     '<p class="delivery-note">' + when + '</p>' +
     (addr ? '<p class="order-addr">Deliver to: ' + esc(addr) + '</p>' : '<p class="order-addr">No delivery address yet. Use Edit details if you want it delivered.</p>') +
-    (ends.length ? '<p class="code-hint">Phone ends ' + ends.map((x) => esc(x)).join(' and ') + '</p>' : '') +
     (EDIT_READY && status === 'Pending' ? '<div class="row"><button class="btn-ghost" type="button" id="orderEdit" style="width:100%">Edit details</button></div>' : '');
 }
 
@@ -3504,12 +3621,21 @@ document.addEventListener('click', (e) => {
   const zoomImg = t.closest('.game-img img');
   if (zoomImg) { openImageZoom(zoomImg.src); return; }
   if (t.closest('#checkOrderBtn')) { openCheck(); return; }
+  if (t.closest('#trackOrderBtn')) { openCheck(true); return; }
+  if (t.closest('#codeSignIn')) { PENDING_ACTION = { kind: 'orders' }; signInGoogle(); return; }
   if (t.closest('#acctBtn')) {
     if (USER) { openMyOrders(); } else { signInGoogle(); }
     return;
   }
   if (t.closest('#signOutBtn')) { signOutUser(); const sh = $('#checkoutSheet'); if (sh) { sh.hidden = true; sh.innerHTML = ''; document.body.style.overflow = ''; } return; }
-  if (t.closest('#signInOrder')) { WANT_CHECKOUT = true; signInGoogle(); return; }
+  if (t.closest('#signInOrder') || t.closest('#signInGo')) { signInGoogle(); return; }
+  if (t.closest('#signInCancel')) {
+    PENDING_ACTION = null;
+    openSignInSheet();
+    const lead = document.querySelector('#checkoutSheet .lead');
+    if (lead) lead.textContent = 'Sign in to place this order.';
+    return;
+  }
   if (t.closest('#checkGo')) { checkOrder(); return; }
   if (t.closest('#orderEdit')) { openOrderEdit(); return; }
   if (t.closest('#orderSave')) { saveOrderDetails(); return; }
@@ -3556,7 +3682,16 @@ document.addEventListener('click', (e) => {
     sheetQty = Math.max(1, Math.min(sheetItem ? sheetItem.pieces : 1, sheetQty + Number(q.dataset.q)));
     refreshSheetPrice(); return;
   }
-  if (t.closest('#sheetAdd')) { addToCart(sheetItem.id, sheetQty, sheetOpt ? sheetOpt.label : '', sheetOpt ? sheetOpt.price : 0); closeSheets(); return; }
+  if (t.closest('#sheetAdd')) {
+    if (SIGNIN_READY && !USER) {
+      PENDING_ACTION = { kind: 'add', id: sheetItem.id, qty: sheetQty, opt: sheetOpt ? sheetOpt.label : '', price: sheetOpt ? sheetOpt.price : 0 };
+      openSignInSheet();
+      return;
+    }
+    addToCart(sheetItem.id, sheetQty, sheetOpt ? sheetOpt.label : '', sheetOpt ? sheetOpt.price : 0);
+    closeSheets();
+    return;
+  }
 
   const inc = t.closest('[data-inc]');
   if (inc) { const l = state.cart.find((x) => lineKey(x) === inc.dataset.inc); setQty(inc.dataset.inc, (l ? l.qty : 0) + 1); return; }
@@ -3600,10 +3735,15 @@ const settingsReady = Promise.race([
   loadSiteSettings(),
   new Promise((r) => setTimeout(() => r(null), 2500))
 ]);
+/* Pick up an account that is already signed in, on every visit, before the
+   customer taps anything. */
+if (SIGNIN_READY) { loadFirebase().catch(() => {}); }
 loadLiveCatalogue().then((status) => {
   const live = status === 'live' || status === 'empty';
   setStockPill(live);
   if (live) {
+    setInterval(refreshPublishedStock, 60000);
+    document.addEventListener('visibilitychange', refreshPublishedStock);
     const empty = $('#empty');
     if (empty && status === 'empty') empty.textContent = 'No stock listed yet. Items the shop adds in its app appear here straight away.';
   } else if (status === 'missing') {
@@ -3623,4 +3763,4 @@ loadLiveCatalogue().then((status) => {
 
 </script>
 </body>
-  </html>
+   </html>

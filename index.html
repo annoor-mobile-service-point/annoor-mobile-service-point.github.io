@@ -1338,6 +1338,45 @@ async function loadLiveCatalogue() {
   } catch (e) { return 'fail'; /* keep sample stock so the page never looks broken */ }
 }
 
+/* Recheck only published stock when a customer leaves the catalogue open.
+   A failed read never looks like a real stock change. */
+let stockCheckedAt = Date.now();
+let stockChecking = false;
+async function refreshPublishedStock() {
+  if (document.hidden || !liveReady() || stockChecking || Date.now() - stockCheckedAt < 59000) return;
+  stockCheckedAt = Date.now();
+  stockChecking = true;
+  try {
+    const r = await fetch(fsUrl(LIVE.shopPath + encodeURIComponent(LIVE.shop), 'mask.fieldPaths=items&prettyPrint=false'), {cache: 'no-store'});
+    if (!r.ok) return;
+    const rows = fsDoc(await r.json()).items;
+    if (!Array.isArray(rows)) return;
+    const byId = new Map(rows.map((e) => [entryId(e), e]));
+    let changed = false;
+    for (const product of ITEMS) {
+      const row = byId.get(product.id);
+      if (!row || (row.pieces == null && row.stock == null)) continue;
+      const pieces = Number(row.pieces ?? row.stock);
+      if (Number.isFinite(pieces) && pieces !== product.pieces) { product.pieces = pieces; changed = true; }
+    }
+    if (changed) {
+      const cached = readCardCache();
+      if (Array.isArray(cached?.items)) {
+        for (const row of cached.items) {
+          const fresh = byId.get(entryId(row));
+          if (fresh && (fresh.pieces != null || fresh.stock != null)) row.pieces = Number(fresh.pieces ?? fresh.stock);
+        }
+        saveCardCache(cached);
+      }
+      render();
+      if (sheetItem && !$('#itemSheet').hidden && sheetItem.pieces <= 0) {
+        closeSheets();
+        toast('This item just went out of stock.');
+      }
+    }
+  } catch (e) {} finally { stockChecking = false; }
+}
+
 /* Until the shop's own catalogue answers, say plainly that what is on screen is
    preview stock, so the page never claims live data it does not have. */
 function setStockPill(live) {
@@ -1510,7 +1549,7 @@ const itemCashOk = (id) => {
    selling price never appears at all. */
 let ITEMS = SAMPLE_ITEMS.slice();
 const visibleItems = () => ITEMS.filter((p) => !HIDDEN_CATS[String(p.category || '').trim().toLowerCase()]
-  && itemCfg(p.id).visible !== false && Number(p.price) > 0);
+  && itemCfg(p.id).visible !== false && Number(p.price) > 0 && p.pieces > 0);
 const item = (id) => ITEMS.find((p) => p.id === id);
 const photoSrc = (p) => (/^(https?:|data:)/i.test(p.photo || '') ? p.photo : (PHOTOS[p.photo] || ''));
 /* A card always shows an image slot. With no photo, it shows a plainly neutral
@@ -1981,7 +2020,7 @@ let sheetItem = null;
 let sheetOpt = null;
 
 function openItem(id) {
-  const p = item(id);
+  const p = visibleItems().find((row) => row.id === id);
   if (!p) return;
   sheetItem = p;
   sheetQty = 1;
@@ -2113,7 +2152,7 @@ function wireDetails() {
 
 function addToCart(id, qty, opt, optPrice) {
   const p = item(id);
-  if (!p || p.pieces <= 0) return;
+  if (!p || p.pieces <= 0) { toast('This item is out of stock.'); return; }
   const label = String(opt || '').trim();
   const price = Number(optPrice) > 0 ? Number(optPrice) : Number(p.price) || 0;
   const key = id + '::' + label.toLowerCase();
@@ -2353,6 +2392,12 @@ async function placeOrder() {
   if (SIGNIN_READY && !USER) {
     PENDING_ACTION = { kind: 'checkout' };
     openSignInSheet();
+    return;
+  }
+  const requested = new Map();
+  for (const line of state.cart) requested.set(line.id, (requested.get(line.id) || 0) + Number(line.qty));
+  if (!requested.size || [...requested].some(([id, qty]) => !item(id) || item(id).pieces < qty)) {
+    toast('Stock has changed. Check your cart before ordering.');
     return;
   }
   const name = (($('#cName') || {}).value || '').trim();
@@ -3697,6 +3742,8 @@ loadLiveCatalogue().then((status) => {
   const live = status === 'live' || status === 'empty';
   setStockPill(live);
   if (live) {
+    setInterval(refreshPublishedStock, 60000);
+    document.addEventListener('visibilitychange', refreshPublishedStock);
     const empty = $('#empty');
     if (empty && status === 'empty') empty.textContent = 'No stock listed yet. Items the shop adds in its app appear here straight away.';
   } else if (status === 'missing') {
