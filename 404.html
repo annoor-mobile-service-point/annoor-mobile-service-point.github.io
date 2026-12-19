@@ -236,14 +236,14 @@ h1 .pink{color:var(--pink)}
   border-radius:18px;overflow:hidden;aspect-ratio:1/1;
   background:radial-gradient(120% 90% at 50% 0%,#1B1B22,#0A0A0E 70%);margin-bottom:16px;position:relative;
 }
-.sheet-img img{width:100%;height:100%;object-fit:cover}
+.sheet-img img{width:100%;height:100%;object-fit:contain}
 /* a product with more than one picture: swipe the strip, dots say where you are */
 .galwrap{position:absolute;inset:0}
 .gal{position:relative;height:100%}
 .gal-track{display:flex;height:100%;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;scrollbar-width:none}
 .gal-track::-webkit-scrollbar{display:none}
 .gal-slide{flex:0 0 100%;height:100%;scroll-snap-align:center;scroll-snap-stop:always}
-.gal-slide img{width:100%;height:100%;object-fit:cover;display:block}
+.gal-slide img{width:100%;height:100%;object-fit:contain;display:block}
 .gal-dots{position:absolute;left:0;right:0;bottom:12px;display:flex;gap:6px;justify-content:center;z-index:2;pointer-events:none}
 .gal-dot{pointer-events:auto;width:7px;height:7px;border-radius:50%;border:0;padding:0;background:rgba(255,255,255,.34);cursor:pointer;transition:width .18s ease,background .18s ease}
 .gal-dot.on{width:18px;border-radius:4px;background:var(--pink)}
@@ -649,6 +649,16 @@ h1,.sheet h3,.sheet-model{font-size:20px;line-height:28px;font-weight:800;letter
 .order-card-when{font-size:11.5px;color:var(--muted)}
 
 .profile-details{display:grid;gap:5px;padding:14px;margin:12px 0;border:1px solid var(--line);border-radius:14px;overflow-wrap:anywhere}.profile-details span{font-size:13px;color:var(--muted)}
+.product-photo-button{display:block;width:100%;height:100%;border:0;background:transparent;padding:0;cursor:zoom-in}
+#productViewer{position:fixed;inset:0;padding:0;border:0;margin:0;background:#08080a;color:#fff;width:100%;height:100dvh;max-width:none;max-height:none}
+#productViewer[open]{display:flex;flex-direction:column}
+#productViewer::backdrop{background:#08080a}
+.product-viewer-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 14px;background:#101014}
+#productViewerPager[hidden]{display:none}
+#productViewerArea{flex:1;min-height:0;overflow:hidden;display:grid;place-items:center;touch-action:pan-y}
+#productViewerArea img{width:100%;height:100%;min-height:0;object-fit:contain;display:block}
+#productViewerArea.enlarged{display:block;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y}
+#productViewerArea.enlarged img{width:max(190%,675px);height:auto;max-width:none}
 </style>
 </head>
 <body>
@@ -717,6 +727,11 @@ h1,.sheet h3,.sheet-model{font-size:20px;line-height:28px;font-weight:800;letter
 </button>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<dialog id="productViewer" aria-label="Product photos">
+  <header class="product-viewer-bar"><button class="btn-ghost" type="button" id="productViewerZoom" aria-pressed="false">Zoom in</button><button class="btn-ghost" type="button" id="productViewerClose" autofocus>Close</button></header>
+  <div id="productViewerArea"><img id="productViewerImage" alt="" draggable="false"></div>
+  <footer id="productViewerPager" class="product-viewer-bar"><button class="btn-ghost" type="button" id="productViewerPrev" aria-label="Previous photo">‹</button><span id="productViewerPosition" aria-live="polite"></span><button class="btn-ghost" type="button" id="productViewerNext" aria-label="Next photo">›</button></footer>
+</dialog>
 <script>
 /* AN-NOOR shop site, stage 1 preview.
    Data today: the SAMPLE_ITEMS array below, plus the settings object an owner edits
@@ -1110,7 +1125,8 @@ const cleanOptions = (list) => (Array.isArray(list)
 function toItem(d) {
   const price = Number(d.sellingPrice != null ? d.sellingPrice : d.price) || 0;
   const photos = cleanPhotos(d.photos);
-  const photo = photos[0] || d.photo || d.photoThumb || d.photoUrl || d.photoURL || d.imageUrl || '';
+  const original = d.photo || d.photoUrl || d.photoURL || d.imageUrl || '';
+  const photo = d.photoThumb || photos[0] || original;
   const options = cleanOptions(d.options);
   const details = String(d.details != null ? d.details : (d.description || '')).trim();
   const delivery = Number(d.deliveryCharge != null ? d.deliveryCharge : d.delivery) || 0;
@@ -1123,7 +1139,7 @@ function toItem(d) {
     price: price,
     pieces: Number(d.pieces != null ? d.pieces : d.stock) || 0,
     photo: photo,
-    photos: photos,
+    photos: photos.length ? photos : (original ? [original] : []),
     photoCount: Math.max(photos.length, Number(d.photoCount) || 0, photo ? 1 : 0),
     cod: d.codEligible === true,
     options: options,
@@ -1195,7 +1211,7 @@ async function fetchItemMedia(id) {
       const list = cleanPhotos(d.photos);
       const one = d.photo || d.photoUrl || d.photoURL || d.imageUrl || '';
       const thumb = d.photoThumb || '';
-      out.photos = list.length ? list : (one ? [one] : (thumb ? [thumb] : []));
+      out.photos = list.length ? list : (one ? [one] : []);
       out.thumb = thumb || out.photos[0] || '';
       out.options = cleanOptions(d.options);
       out.details = String(d.details != null ? d.details : (d.description || '')).trim();
@@ -1571,26 +1587,57 @@ const galleryCount = (p) => {
   return Math.max(known, Number(p.photoCount) || 0, photoSrc(p) ? 1 : 0);
 };
 
+function photoButton(p, src, index, count) {
+  return '<button class="product-photo-button" type="button" data-full-photo="' + index + '" aria-label="Open product photo ' + (index+1) + ' of ' + count + ' full screen"><img src="' + esc(src) + '" alt="' + esc(p.model) + '" loading="' + (index ? 'lazy' : 'eager') + '" decoding="async"></button>';
+}
 function galleryHtml(p) {
-  const n = galleryCount(p);
-  if (n < 2) return mediaHtml(p);
-  const list = Array.isArray(p.photos) && p.photos.length ? p.photos : [];
-  const first = photoSrc(p) || '';
-  let slides = '';
-  for (let i = 0; i < n; i++) {
-    const src = list[i] || first;
-    slides += '<div class="gal-slide">' + (src
-      ? '<img src="' + src + '" alt="' + p.model + ' ' + p.color + ', photo ' + (i + 1) + ' of ' + n + '" loading="' + (i === 0 ? 'eager' : 'lazy') + '" decoding="async">'
-      : noImgHtml(p.id)) + '</div>';
-  }
-  let dots = '';
-  for (let i = 0; i < n; i++) {
-    dots += '<button type="button" class="gal-dot' + (i === 0 ? ' on' : '') + '" data-gal="' + i + '" aria-label="Photo ' + (i + 1) + ' of ' + n + '"></button>';
-  }
-  return '<div class="gal" id="gal">'
-    + '<div class="gal-track" id="galTrack">' + slides + '</div>'
-    + '<div class="gal-dots" id="galDots">' + dots + '</div>'
-    + '</div>';
+  const images = p.photos?.length ? p.photos : [photoSrc(p)].filter(Boolean);
+  if (images.length < 2) return images.length ? photoButton(p, images[0], 0, 1) : noImgHtml(p.id);
+  const slides = images.map((src, i) => '<div class="gal-slide">' + photoButton(p, src, i, images.length) + '</div>').join('');
+  const dots = images.map((src, i) => '<button type="button" class="gal-dot' + (i ? '' : ' on') + '" data-gal="' + i + '" aria-label="Photo ' + (i+1) + ' of ' + images.length + '"></button>').join('');
+  return '<div class="gal" id="gal"><div class="gal-track" id="galTrack">' + slides + '</div><div class="gal-dots" id="galDots">' + dots + '</div></div>';
+}
+
+let productViewer = null;
+function showProductPhoto(button) {
+  const p = sheetItem;
+  const d = $('#productViewer');
+  if (!p || d.open) return;
+  const photos = p.photos?.length ? p.photos.slice() : [button.querySelector('img')?.getAttribute('src')].filter(Boolean);
+  if (!photos.length) return;
+  productViewer = {photos, index:Number(button.dataset.fullPhoto)||0, alt:p.model};
+  d.showModal();
+  paintProductPhoto();
+}
+function paintProductPhoto() {
+  const {photos,index,alt} = productViewer;
+  const img = $('#productViewerImage');
+  const area = $('#productViewerArea');
+  area.classList.remove('enlarged');
+  area.scrollTo(0,0);
+  $('#productViewerZoom').textContent = 'Zoom in';
+  $('#productViewerZoom').setAttribute('aria-pressed','false');
+  $('#productViewerPosition').textContent = (index+1) + ' / ' + photos.length;
+  $('#productViewerPrev').disabled = index===0;
+  $('#productViewerNext').disabled = index===photos.length-1;
+  $('#productViewerPager').hidden = photos.length < 2;
+  img.alt = alt + ', photo ' + (index+1);
+  img.src = photos[index];
+}
+function stepProductPhoto(direction) {
+  if (!productViewer) return;
+  const to = productViewer.index + direction;
+  if (to < 0 || to >= productViewer.photos.length) return;
+  productViewer.index = to;
+  paintProductPhoto();
+}
+function zoomProductPhoto() {
+  const area = $('#productViewerArea');
+  const on = area.classList.toggle('enlarged');
+  const b = $('#productViewerZoom');
+  b.textContent = on ? 'Fit photo' : 'Zoom in';
+  b.setAttribute('aria-pressed', String(on));
+  area.scrollTo(on ? (area.scrollWidth-area.clientWidth)/2 : 0, on ? (area.scrollHeight-area.clientHeight)/2 : 0);
 }
 
 /* Swiping moves the strip, the dots say where you are, and tapping a dot jumps.
@@ -1616,7 +1663,7 @@ function wireGallery(p) {
   if (Array.isArray(p.photos) && p.photos.length) return;
   fetchItemMedia(p.id).then((m) => {
     const it = item(p.id);
-    if (!it) return;
+    if (!it || sheetItem?.id !== p.id || $('#itemSheet').hidden) return;
     /* options and details arrive with the same read */
     if ((!it.options || !it.options.length) && m.options && m.options.length) {
       it.options = m.options;
@@ -1637,10 +1684,14 @@ function wireGallery(p) {
       refreshSheetPrice();
     }
     const host = $('#galWrap');
-    if (!host || !m.photos.length) return;
+    if (!host) return;
+    if (!m.photos.length) {
+      if (!it.photo && m.thumb) { it.photo = m.thumb; host.innerHTML = galleryHtml(it); }
+      return;
+    }
     it.photos = m.photos;
     it.photoCount = Math.max(it.photoCount || 0, m.photos.length);
-    if (!it.photo) it.photo = m.photos[0];
+    if (!it.photo) it.photo = m.thumb || m.photos[0];
     if (!host.querySelector('#galTrack')) {
       host.innerHTML = galleryHtml(it);
       wireGallery(it);
@@ -3643,6 +3694,12 @@ document.addEventListener('click', (e) => {
     } else { done(); }
     return;
   }
+  const full = t.closest('[data-full-photo]');
+  if (full) { showProductPhoto(full); return; }
+  if (t.closest('#productViewerClose')) { $('#productViewer').close(); return; }
+  if (t.closest('#productViewerZoom')) { zoomProductPhoto(); return; }
+  if (t.closest('#productViewerPrev')) { stepProductPhoto(-1); return; }
+  if (t.closest('#productViewerNext')) { stepProductPhoto(1); return; }
   const zoomImg = t.closest('.game-img img');
   if (zoomImg) { openImageZoom(zoomImg.src); return; }
   if (t.closest('#checkOrderBtn')) { openCheck(); return; }
@@ -3728,10 +3785,28 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if ($('#productViewer').open) {
+    if (e.key === 'ArrowLeft') { e.preventDefault(); stepProductPhoto(-1); }
+    if (e.key === 'ArrowRight') { e.preventDefault(); stepProductPhoto(1); }
+    return;
+  }
   if (e.key === 'Escape') { closeSheets(); closeGameSheet(); }
   if (e.key === 'Enter' && e.target && e.target.id === 'gameAns') { e.preventDefault(); submitAnswer(); return; }
   if (e.key === 'Enter' && e.target.matches('[data-open]')) openItem(e.target.dataset.open);
 });
+
+let viewerTouch = null;
+$('#productViewerArea').addEventListener('touchstart', (e) => {
+  viewerTouch = e.touches.length === 1 && !e.currentTarget.classList.contains('enlarged') ? [e.touches[0].clientX,e.touches[0].clientY] : null;
+}, {passive:true});
+$('#productViewerArea').addEventListener('touchend', (e) => {
+  if (!viewerTouch || !e.changedTouches.length) return;
+  const [x,y] = viewerTouch; viewerTouch = null;
+  const t = e.changedTouches[0], dx = t.clientX-x, dy=t.clientY-y;
+  if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy)*1.35) stepProductPhoto(dx<0?1:-1);
+}, {passive:true});
+$('#productViewerArea').addEventListener('touchcancel', () => { viewerTouch = null; });
+$('#productViewer').addEventListener('close', () => { productViewer = null; $('#productViewerImage').removeAttribute('src'); });
 
 $('#search').addEventListener('input', (e) => { state.query = e.target.value; render(); });
 
