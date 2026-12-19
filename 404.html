@@ -1693,6 +1693,13 @@ function wireGallery(p) {
     it.photoCount = Math.max(it.photoCount || 0, m.photos.length);
     if (!it.photo) it.photo = m.thumb || m.photos[0];
     if (!host.querySelector('#galTrack')) {
+      /* one picture is on screen already: keep it, and swap in the full-size
+         original the moment it is here */
+      const shown = host.querySelector('[data-full-photo] img');
+      if (shown && it.photos.length === 1) {
+        if (shown.getAttribute('src') !== it.photos[0]) shown.setAttribute('src', it.photos[0]);
+        return;
+      }
       host.innerHTML = galleryHtml(it);
       wireGallery(it);
       return;
