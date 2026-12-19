@@ -648,6 +648,7 @@ h1,.sheet h3,.sheet-model{font-size:20px;line-height:28px;font-weight:800;letter
 .order-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
 .order-card-when{font-size:11.5px;color:var(--muted)}
 
+.profile-details{display:grid;gap:5px;padding:14px;margin:12px 0;border:1px solid var(--line);border-radius:14px;overflow-wrap:anywhere}.profile-details span{font-size:13px;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -1879,8 +1880,13 @@ function cardHtml(p) {
     </article>`;
 }
 
+/* A search ignores case, spaces and dashes, so "IP-14 Pro Max", "ip 14 pro max"
+   and "ip14promax" all find the same cover. */
+const searchKey = (s) => String(s == null ? '' : s).toLowerCase().replace(/[\s\-_.]+/g, '');
 function matches(p, q) {
-  return !q || (p.model + ' ' + p.color + ' ' + p.category + ' ' + (p.fits || '')).toLowerCase().includes(q);
+  const needle = searchKey(q);
+  if (!needle) return true;
+  return searchKey(p.model + ' ' + p.color + ' ' + p.category + ' ' + (p.fits || '')).includes(needle);
 }
 
 /* A tile carries the first real photo in its group when one exists; until then
@@ -2240,7 +2246,7 @@ function openCart() {
     <div class="sheet-backdrop" data-close></div>
     <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Your cart">
       <div class="grab"></div>
-      <h3>Your cart</h3>
+      <h3>My cart</h3>
       <p class="lead">Name and phone on the next step. The shop confirms your order.</p>
       <div class="cart-body" style="margin-top:8px"></div>
     </div>`;
@@ -2575,6 +2581,7 @@ function resumePendingAction() {
   }
   if (action.kind === 'checkout') { openCheckout(); return; }
   if (action.kind === 'orders') { openMyOrders(); return; }
+  if (action.kind === 'profile') { openProfile(); return; }
 }
 
 async function signInGoogle() {
@@ -2618,7 +2625,7 @@ function renderAccount() {
   if (!btn || !label) return;
   if (!SIGNIN_READY) { btn.hidden = true; return; }
   btn.hidden = false;
-  label.textContent = USER ? (USER.name ? String(USER.name).split(' ')[0] : 'Account') : 'Sign in';
+  label.textContent = USER ? 'Profile' : 'Sign in';
   btn.setAttribute('aria-label', USER ? 'Your account' : 'Sign in with Google');
   btn.title = USER ? (USER.email || 'Your account') : 'Sign in with Google';
 }
@@ -2729,6 +2736,23 @@ function orderCardHtml(o) {
     '</div>';
 }
 
+function openProfile() {
+  if (!USER) { PENDING_ACTION = {kind:'profile'}; signInGoogle(); return; }
+  const sheet = $('#checkoutSheet');
+  sheet.innerHTML = `
+    <div class="sheet-backdrop" data-close></div>
+    <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Profile">
+      <div class="grab"></div><h3>Profile</h3>
+      <div id="profileDetails" class="profile-details"><strong>${esc(USER.name || 'Customer')}</strong><span>${esc(USER.email)}</span></div>
+      <div class="row"><button class="btn-ghost" type="button" id="profileOrders" style="width:100%">My orders</button></div>
+      <div class="row"><button class="btn-ghost" type="button" id="profileCart" style="width:100%">My cart${cartCount() ? ' · ' + cartCount() : ''}</button></div>
+      <div class="row"><button class="btn-ghost" type="button" id="signOutBtn" style="width:100%">Sign out</button></div>
+      <div class="row"><button class="btn-primary" type="button" data-close style="width:100%">Done</button></div>
+    </div>`;
+  sheet.hidden = false;
+  document.body.style.overflow = 'hidden';
+}
+
 async function openMyOrders() {
   const sheet = $('#checkoutSheet');
   if (!sheet) return;
@@ -2740,6 +2764,7 @@ async function openMyOrders() {
     '<p class="lead">' + (USER && USER.email ? esc(USER.email) : '') + '</p>' +
     '<div id="myOrders"><p class="muted">Loading your orders...</p></div>' +
     '<div class="row"><button class="btn-ghost" type="button" id="trackOrderBtn" style="width:100%">Track an order with a code</button></div>' +
+    '<div class="row"><button class="btn-ghost" type="button" id="profileOpen" style="width:100%">Profile</button></div>' +
     '<div class="row"><button class="btn-ghost" type="button" id="signOutBtn" style="width:100%">Sign out</button></div>' +
     '<div class="row"><button class="btn-primary" type="button" data-close style="width:100%">Done</button></div>' +
     '</div>';
@@ -3622,9 +3647,12 @@ document.addEventListener('click', (e) => {
   if (zoomImg) { openImageZoom(zoomImg.src); return; }
   if (t.closest('#checkOrderBtn')) { openCheck(); return; }
   if (t.closest('#trackOrderBtn')) { openCheck(true); return; }
+  if (t.closest('#profileOpen')) { openProfile(); return; }
+  if (t.closest('#profileOrders')) { openMyOrders(); return; }
+  if (t.closest('#profileCart')) { closeSheets(); openCart(); return; }
   if (t.closest('#codeSignIn')) { PENDING_ACTION = { kind: 'orders' }; signInGoogle(); return; }
   if (t.closest('#acctBtn')) {
-    if (USER) { openMyOrders(); } else { signInGoogle(); }
+    if (USER) { openProfile(); } else { PENDING_ACTION = {kind:'profile'}; signInGoogle(); }
     return;
   }
   if (t.closest('#signOutBtn')) { signOutUser(); const sh = $('#checkoutSheet'); if (sh) { sh.hidden = true; sh.innerHTML = ''; document.body.style.overflow = ''; } return; }
