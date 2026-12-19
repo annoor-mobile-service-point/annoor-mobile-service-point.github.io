@@ -644,9 +644,18 @@ h1,.sheet h3,.sheet-model{font-size:20px;line-height:28px;font-weight:800;letter
 /* the customer's account chip and the order cards on My orders */
 .acct-btn[hidden]{display:none}
 .acct-btn .btn-label{max-width:104px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* On a phone the header is tight: the account button shows its icon, and the
-   label it would truncate to a stub stays for wider screens. */
-@media (max-width:560px){.acct-btn .btn-label{display:none}}
+/* On a phone the header is tight: the account and order buttons show their
+   icons only, and the shop name and area line get the room to show in full
+   instead of being cut to "AN-NOOR MOBILE..." and "Salem Junctio...". */
+@media (max-width:560px){
+  .acct-btn .btn-label{display:none}
+  .check-btn .btn-label{display:none}
+  .check-btn{width:42px;padding:0}
+  .topbar{gap:10px;padding:12px 14px 10px}
+  .brand{flex:1 1 auto;min-width:0}
+  .brand-name{font-size:15px;line-height:19px;-webkit-line-clamp:3}
+  .brand-sub{white-space:normal;overflow:visible;text-overflow:clip;font-size:11px;line-height:15px;letter-spacing:.01em;margin-top:4px}
+}
 .order-card{padding:14px;border-radius:16px;background:var(--card);border:1px solid var(--line);margin-bottom:10px}
 .order-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
 .order-card-when{font-size:11.5px;color:var(--muted)}
@@ -2727,11 +2736,11 @@ async function loadAddresses() {
 async function saveCustomerRecord(order) {
   if (!USER || !USER.uid) return false;
   const stamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-  return patchFields('customers/' + encodeURIComponent(USER.uid), {
+  return patchFieldsAsUser('customers/' + encodeURIComponent(USER.uid), {
     name: String(order.name || ''),
     phone: String(order.phone || ''),
     email: String(USER.email || ''),
-    updatedAt: { timestampValue: stamp }
+    updatedAt: stamp
   }, ['name', 'phone', 'email', 'updatedAt']);
 }
 
@@ -2804,7 +2813,21 @@ function openProfile() {
     <div class="sheet-backdrop" data-close></div>
     <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Profile">
       <div class="grab"></div><h3>Profile</h3>
-      <div id="profileDetails" class="profile-details"><strong>${esc(USER.name || 'Customer')}</strong><span>${esc(USER.email)}</span></div>
+      <div id="profileDetails" class="profile-details"></div>
+      <div id="profileEditForm" hidden>
+        <div class="field">
+          <label for="profName">Your name</label>
+          <input id="profName" type="text" autocomplete="name" maxlength="60" placeholder="Name">
+        </div>
+        <div class="field">
+          <label for="profPhone">Phone number</label>
+          <input id="profPhone" type="tel" inputmode="numeric" autocomplete="tel" maxlength="10" placeholder="10 digit mobile number">
+          <div class="hint" id="profHint" hidden></div>
+        </div>
+        <div class="row"><button class="btn-primary" type="button" id="profileSave" style="width:100%">Save details</button></div>
+        <div class="row"><button class="btn-ghost" type="button" id="profileCancel" style="width:100%">Cancel</button></div>
+      </div>
+      <div class="row" id="profileEditRow"><button class="btn-ghost" type="button" id="profileEdit" style="width:100%">Edit my details</button></div>
       <div class="row"><button class="btn-ghost" type="button" id="profileOrders" style="width:100%">My orders</button></div>
       <div class="row"><button class="btn-ghost" type="button" id="profileCart" style="width:100%">My cart${cartCount() ? ' · ' + cartCount() : ''}</button></div>
       <div class="row"><button class="btn-ghost" type="button" id="signOutBtn" style="width:100%">Sign out</button></div>
@@ -2812,6 +2835,105 @@ function openProfile() {
     </div>`;
   sheet.hidden = false;
   document.body.style.overflow = 'hidden';
+  renderProfileDetails();
+  loadMyCustomer().then((c) => {
+    if (!c) return;
+    if (c.name) USER.name = c.name;
+    USER.phone = c.phone || '';
+    renderProfileDetails();
+  });
+}
+
+/* The customer's own row, read with their sign-in. The database answers only
+   for their own uid, so this can never see anyone else's record. */
+async function loadMyCustomer() {
+  if (!USER) return null;
+  try {
+    const res = await fsAuthFetch(fsUrl('customers/' + encodeURIComponent(USER.uid)));
+    if (!res.ok) return null;
+    return fsDoc(await res.json());
+  } catch (e) { return null; }
+}
+
+function phoneText(v) {
+  const d = String(v || '').replace(/\D/g, '');
+  if (!d) return '';
+  return d.length === 10 ? '+91 ' + d.slice(0, 5) + ' ' + d.slice(5) : d;
+}
+
+function renderProfileDetails() {
+  const box = $('#profileDetails');
+  if (!box || !USER) return;
+  box.innerHTML = '<strong>' + esc(USER.name || 'Customer') + '</strong>' +
+    '<span>' + (USER.phone ? esc(phoneText(USER.phone)) : 'No mobile number saved yet') + '</span>' +
+    '<span>' + esc(USER.email || '') + '</span>';
+}
+
+function openProfileEdit() {
+  const form = $('#profileEditForm');
+  const row = $('#profileEditRow');
+  if (!form) return;
+  const nameEl = $('#profName');
+  const phoneEl = $('#profPhone');
+  const hint = $('#profHint');
+  if (nameEl) nameEl.value = (USER && USER.name) ? USER.name : '';
+  if (phoneEl) phoneEl.value = (USER && USER.phone) ? String(USER.phone).replace(/\D/g, '') : '';
+  if (hint) { hint.hidden = true; hint.textContent = ''; }
+  form.hidden = false;
+  if (row) row.hidden = true;
+  if (nameEl) nameEl.focus();
+}
+
+function closeProfileEdit() {
+  const form = $('#profileEditForm');
+  const row = $('#profileEditRow');
+  if (form) form.hidden = true;
+  if (row) row.hidden = false;
+}
+
+async function saveProfileDetails() {
+  if (!USER) return;
+  const nameEl = $('#profName');
+  const phoneEl = $('#profPhone');
+  const hint = $('#profHint');
+  const btn = $('#profileSave');
+  const bad = (msg) => { if (hint) { hint.textContent = msg; hint.hidden = false; } };
+  const name = String(nameEl ? nameEl.value : '').trim().replace(/\s+/g, ' ');
+  const phone = String(phoneEl ? phoneEl.value : '').replace(/\D/g, '');
+  if (!name) { bad('Type your name.'); return; }
+  if (name.length > 60) { bad('Keep the name under 60 letters.'); return; }
+  if (phone && phone.length !== 10) { bad('The mobile number must be 10 digits.'); return; }
+  if (!liveReady()) { bad('Saving is not switched on yet.'); return; }
+  if (hint) { hint.hidden = true; hint.textContent = ''; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+  const stamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const ok = await patchFieldsAsUser('customers/' + encodeURIComponent(USER.uid), {
+    name: name,
+    phone: phone,
+    email: String(USER.email || ''),
+    updatedAt: stamp
+  }, ['name', 'phone', 'email', 'updatedAt']);
+  if (btn) { btn.disabled = false; btn.textContent = 'Save details'; }
+  if (!ok) { bad('Could not save. Check the connection and try again.'); return; }
+  USER.name = name;
+  USER.phone = phone;
+  renderProfileDetails();
+  closeProfileEdit();
+  toast('Profile saved');
+}
+
+/* The same one-document write as patchFields, but carrying the customer's
+   sign-in, which is what the customers rule asks for. */
+async function patchFieldsAsUser(path, fields, mask) {
+  try {
+    const q = mask.map((m) => 'updateMask.fieldPaths=' + encodeURIComponent(m)).join('&');
+    const res = await fsAuthFetch(fsUrl(path, q), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: fsFields(fields) })
+    });
+    return res.ok;
+  } catch (e) { return false; }
 }
 
 async function openMyOrders() {
@@ -3717,6 +3839,9 @@ document.addEventListener('click', (e) => {
   if (t.closest('#profileOpen')) { openProfile(); return; }
   if (t.closest('#profileOrders')) { openMyOrders(); return; }
   if (t.closest('#profileCart')) { closeSheets(); openCart(); return; }
+  if (t.closest('#profileEdit')) { openProfileEdit(); return; }
+  if (t.closest('#profileSave')) { saveProfileDetails(); return; }
+  if (t.closest('#profileCancel')) { closeProfileEdit(); return; }
   if (t.closest('#codeSignIn')) { PENDING_ACTION = { kind: 'orders' }; signInGoogle(); return; }
   if (t.closest('#acctBtn')) {
     if (USER) { openProfile(); } else { PENDING_ACTION = {kind:'profile'}; signInGoogle(); }
