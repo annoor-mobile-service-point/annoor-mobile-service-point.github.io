@@ -2683,7 +2683,7 @@ function renderAccount() {
   if (!btn || !label) return;
   if (!SIGNIN_READY) { btn.hidden = true; return; }
   btn.hidden = false;
-  label.textContent = USER ? 'Profile' : 'Sign in';
+  label.textContent = USER ? 'You' : 'Sign in';
   btn.setAttribute('aria-label', USER ? 'Your account' : 'Sign in with Google');
   btn.title = USER ? (USER.email || 'Your account') : 'Sign in with Google';
 }
