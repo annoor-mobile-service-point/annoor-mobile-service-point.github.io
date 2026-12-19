@@ -1124,6 +1124,7 @@ function toItem(d) {
     photo: photo,
     photos: photos,
     photoCount: Math.max(photos.length, Number(d.photoCount) || 0, photo ? 1 : 0),
+    cod: d.codEligible === true,
     options: options,
     details: details,
     delivery: delivery,
@@ -1495,7 +1496,16 @@ function applyTheme(c) {
   document.querySelector('meta[name="theme-color"]').setAttribute('content', c.accent === '#FF1F8E' ? '#000000' : c.accent);
 }
 
-const itemCfg = (id) => Object.assign({ visible: true, cod: !!cfg.codDefault }, (cfg.items || {})[id] || {});
+const itemCfg = (id) => Object.assign({ visible: true, cod: false }, (cfg.items || {})[id] || {});
+/* Cash on delivery is offered only for a product the shop switched it on for.
+   Nothing is cash-eligible by default, and the master switch still wins. */
+const itemCashOk = (id) => {
+  if (cfg.codEnabled === false) return false;
+  const o = (cfg.items || {})[id];
+  if (o && typeof o.cod === 'boolean') return o.cod === true;
+  const p = item(id);
+  return !!(p && p.cod === true);
+};
 /* The page may show only what the field contract allows, and an item with no
    selling price never appears at all. */
 let ITEMS = SAMPLE_ITEMS.slice();
@@ -1674,7 +1684,7 @@ const deliveryCharge = () => (cartCount() > 0 ? orderDelivery() : 0);
 const cartTotal = () => cartSubtotal() + deliveryCharge();
 const likes = () => read(LIKES_KEY, {});
 const myLikes = () => read('annoor.mylikes.v1.' + SLUG, {});
-const codAllowed = () => state.cart.length > 0 && state.cart.every((l) => itemCfg(l.id).cod);
+const codAllowed = () => state.cart.length > 0 && state.cart.every((l) => itemCashOk(l.id));
 
 /* ---------- shop chrome ---------- */
 
@@ -2176,7 +2186,7 @@ function renderCart() {
     ${delivery > 0 ? `<div class="totals small"><span>Delivery (${cartCount()} item${cartCount() > 1 ? 's' : ''})</span><b>${money(delivery)}</b></div>` : ''}
     <div class="totals"><span>Total</span><span>${money(cartTotal())}</span></div>
     ${delivery > 0 ? '<p class="lead" style="margin-top:2px">Delivery is charged once for this order and is already in the total. Nothing extra to pay at checkout.</p>' : ''}
-    <p class="lead" style="margin-top:6px">${codAllowed() ? 'Cash on delivery available for these items.' : 'Pick up and pay at the shop.'}</p>
+    <p class="lead" style="margin-top:6px">${codAllowed() ? 'Cash on delivery available for these items.' : 'Pay by UPI when you place the order.'}</p>
     <div class="row">
       <button class="btn-primary" id="toCheckout" type="button">Place order</button>
     </div>
@@ -2205,7 +2215,7 @@ function openCart() {
 function openCheckout() {
   if (state.cart.length === 0) return;
   const sheet = $('#checkoutSheet');
-  state.payment = (cfg.defaultPayment === 'UPI' || cfg.defaultPayment === 'Cash') ? cfg.defaultPayment : 'Cash';
+  state.payment = (codAllowed() && cfg.defaultPayment === 'Cash') ? 'Cash' : 'UPI';
   sheet.innerHTML = `
     <div class="sheet-backdrop" data-close></div>
     <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Place your order">
@@ -2241,10 +2251,10 @@ function openCheckout() {
       <div class="field">
         <label>Payment</label>
         <div class="pay" id="payChoice">
-          <button type="button" data-pay="Cash" aria-pressed="${state.payment === 'Cash'}">Cash at shop</button>
+          ${codAllowed() ? `<button type="button" data-pay="Cash" aria-pressed="${state.payment === 'Cash'}">Cash at shop</button>` : ''}
           <button type="button" data-pay="UPI" aria-pressed="${state.payment === 'UPI'}">UPI</button>
         </div>
-        <div class="hint" id="payHint">${codAllowed() ? 'Cash on delivery is available for these items.' : 'Cash means pay at the counter when you collect.'}</div>
+        <div class="hint" id="payHint">${codAllowed() ? 'Cash on delivery is available for these items.' : 'Pay by UPI. The shop confirms your order.'}</div>
       </div>
 
       <div id="upiBox" ${state.payment === 'UPI' ? '' : 'hidden'}>${upiBoxHtml()}</div>
@@ -2300,7 +2310,7 @@ function setPayment(method) {
   if (hint) {
     hint.textContent = method === 'UPI'
       ? (cfg.upiQr ? 'Scan the shop QR, pay, then place the order.' : 'The shop has not added its UPI QR yet. Place the order and pay at the counter.')
-      : (codAllowed() ? 'Cash on delivery is available for these items.' : 'Cash means pay at the counter when you collect.');
+      : (codAllowed() ? 'Cash on delivery is available for these items.' : 'Pay by UPI. The shop confirms your order.');
   }
 }
 
@@ -2334,7 +2344,7 @@ async function cashStillAllowed() {
     index.forEach((it) => { if (it && it.id) byId[String(it.id)] = it; });
     return state.cart.every((l) => {
       const it = byId[l.id];
-      return !it || it.codEligible !== false;
+      return !!it && it.codEligible === true;
     });
   } catch (e) { return true; }
 }
