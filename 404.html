@@ -1247,7 +1247,11 @@ async function loadFromIndex(index) {
     const p = toItem(Object.assign({}, e, { id: entryId(e) }));
     if (!p.id || !(Number(p.price) > 0)) return;
     if (!p.photo && photoCache.has(p.id)) p.photo = photoCache.get(p.id);
-    if (!p.photo && entryHasPhoto(e)) pending.add(p.id);
+    /* The flag in the index is published separately from the pictures and can lag
+       behind them, so a card is only "no photo" when its own record says so: every
+       card without a picture reads its record once, as it scrolls into view, the
+       same record the product page reads. */
+    if (!p.photo) pending.add(p.id);
     mapped.push(p);
   });
   if (!mapped.length) return false;
