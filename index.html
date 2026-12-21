@@ -1672,7 +1672,9 @@ function wireGallery(p) {
     }));
   }
   /* one picture on screen so far: the rest may be waiting in the product document */
-  if (Array.isArray(p.photos) && p.photos.length) return;
+  /* keep the pictures already on screen, but still re-read unless this copy was
+     read moments ago, so a change made in the app shows up on the next open */
+  if (Array.isArray(p.photos) && p.photos.length && p.photosAt && Date.now() - p.photosAt < 4000) return;
   fetchItemMedia(p.id).then((m) => {
     const it = item(p.id);
     if (!it || sheetItem?.id !== p.id || $('#itemSheet').hidden) return;
@@ -1702,6 +1704,7 @@ function wireGallery(p) {
       return;
     }
     it.photos = m.photos;
+    it.photosAt = Date.now();
     it.photoCount = Math.max(it.photoCount || 0, m.photos.length);
     if (!it.photo) it.photo = m.thumb || m.photos[0];
     if (!host.querySelector('#galTrack')) {
@@ -2098,6 +2101,12 @@ let sheetOpt = null;
 function openItem(id) {
   const p = visibleItems().find((row) => row.id === id);
   if (!p) return;
+  /* The shop can change a product's pictures while a customer has this page
+     open. Whatever this tab already holds is never trusted: the cache for this
+     product is dropped and the sheet re-reads its document every time it opens. */
+  itemMediaCache.delete(p.id);
+  photoCache.delete(p.id);
+  p.photosAt = 0;
   sheetItem = p;
   sheetQty = 1;
   sheetOpt = (p.options && p.options.length) ? { label: p.options[0].label, price: p.options[0].price } : null;
